@@ -843,6 +843,7 @@ interface ParticipantBadgeProps {
   bgColor?: string;
 }
 
+
 function ParticipantBadge({
   text = "Info",
   className = "",
@@ -855,31 +856,23 @@ function ParticipantBadge({
       aria-label={text ? `badge ${text}` : "badge"}
       className={`flex items-center bg-[#1a1a1a] rounded-full pr-3 md:pr-6 mb-4 min-h-[48px] py-1 ${className}`}
     >
-      {/* Colored circle with icon */}
+      {/* Colored circle with uniform icon padding */}
       <div
-        className="flex-shrink-0 flex justify-center items-center rounded-full m-1"
-        // responsive sizes: w-10 h-10 on mobile, w-11 h-11 on md+
-        style={{
-          width: 40, // keeps exact pixel width if you prefer; could replace with className "w-10 h-10 md:w-11 md:h-11"
-          height: 40,
-          backgroundColor: bgColor,
-        }}
+        className="flex-shrink-0 flex justify-center items-center rounded-full m-1 w-10 h-10 p-2"
+        style={{ backgroundColor: bgColor }}
       >
         {icon ? (
           icon
         ) : (
-          <User className="w-6 h-6 md:w-8 md:h-8 text-white" strokeWidth={2} />
+          <User className="w-full h-full text-white" strokeWidth={2} />
         )}
       </div>
 
-      {/* Count text */}
-      <span
-        className="text-white font-semibold ml-3 md:ml-4 truncate"
-        // responsive font-size: text-lg on mobile, text-2xl from md up
-        style={{ fontSize: 18 }}
-      >
+      {/* Badge text */}
+      <span className="text-white font-semibold ml-3 md:ml-4 truncate text-lg">
         {text}
       </span>
     </div>
   );
 }
+
