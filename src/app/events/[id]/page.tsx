@@ -24,6 +24,8 @@ import { LoadingEventDetail } from "@/components/loadingPage";
 import {
   checkRegistrationEligibility,
   fetchAndCheckEligibility,
+  isUserEligibleForEvent,
+  registerForEvent,
 } from "@/services/registration.service";
 import { fetchEventDetail } from "@/lib/event-detail-cache";
 import { useAuth } from "@/contexts/AuthContext";
@@ -33,8 +35,6 @@ import {
   getDoc,
   collection,
   getCountFromServer,
-  runTransaction,
-  serverTimestamp,
 } from "firebase/firestore";
 import { db, auth } from "@/lib/firebase-client";
 
@@ -160,13 +160,7 @@ export default function EventDetailPage() {
     if (!user || !params.id) return;
 
     const eventId = params.id as string;
-    const regId = `${user.uid}_${eventId}`;
 
-    // Phone number is already in the AuthContext profile — no extra fetch needed
-    const phoneNumber: string = userProfile?.phoneNumber ?? "";
-
-    // ── Re-read fresh event state inside the transaction window ──
-    // Pre-check for fast UX, then re-verify authoritative fields in tx.
     if (!event?.isRegistrationOpen) {
       toast.error("Registrations are closed for this event.");
       return;
@@ -177,124 +171,28 @@ export default function EventDetailPage() {
       return;
     }
 
-    // ── Check maxParticipants via server-side count (no doc downloads) ──
-    // NOTE: count + write is not atomic in Firestore. This is a best-effort
-    // UX guard; authoritative capacity must also be enforced by
-    // firestore.rules / backend counter. See firestore.rules.
-    if (event?.maxParticipants > 0) {
-      const regColRef = collection(
-        db,
-        "managed_events",
-        eventId,
-        "registrations",
-      );
-      const countSnap = await getCountFromServer(regColRef);
-      if (countSnap.data().count >= event.maxParticipants) {
-        toast.error(
-          `Maximum participants (${event.maxParticipants}) reached. Registrations are full.`,
-        );
-        return;
-      }
+    if (!isUserEligibleForEvent(event?.eligibilityCriteria, userProfile)) {
+      toast.error("You are not eligible for this event.");
+      return;
     }
 
-    // Event's registrations subcollection
-    const eventRegRef = doc(
-      db,
-      "managed_events",
+    const res = await registerForEvent(
       eventId,
-      "registrations",
-      regId,
-    );
-    // User's registrations subcollection
-    const userRegRef = doc(
-      db,
-      "client_users",
-      user.uid,
-      "registrations",
-      eventId,
+      event?.title,
+      event?.startDate,
     );
 
-    await runTransaction(db, async (tx) => {
-      const eventDocRef = doc(db, "managed_events", eventId);
-      const freshEventSnap = await tx.get(eventDocRef);
-      const fresh = freshEventSnap.exists()
-        ? (freshEventSnap.data() as Partial<Event>)
-        : null;
-      if (fresh && fresh.isRegistrationOpen === false) {
-        throw new Error("REGISTRATION_CLOSED");
-      }
-      const userRegSnap = await tx.get(userRegRef);
-      if (userRegSnap.exists()) {
-        // Already registered
-        setAlreadyRegistered(true);
-        return;
-      }
-
-      // Write to managed_events/{eventId}/registrations subcollection (event-centric)
-      tx.set(eventRegRef, {
-        userId: user.uid,
-        name: user.displayName ?? "",
-        email: user.email ?? "",
-        phone: phoneNumber,
-        registrationType: "Individual",
-        registeredAt: serverTimestamp(),
-        isCheckedIn: false,
-        checkedInAt: null,
-      });
-
-      // Write to client_users/{userId}/registrations subcollection
-      // Store a snapshot of the event so the profile page never needs extra reads.
-      tx.set(userRegRef, {
-        event_id: eventId,
-        event_name: event?.title ?? "Unknown Event",
-        event_date: new Date().toISOString(),
-        isAttended: false,
-        certificationLink: "",
-        // ── Event snapshot (for profile page — avoids N+1 reads) ──
-        snapshot_title: event?.title ?? "",
-        snapshot_bannerImage: event?.bannerImage ?? "",
-        snapshot_posterImage: event?.posterImage ?? "",
-        snapshot_startDate: event?.startDate ?? null,
-        snapshot_endDate: event?.endDate ?? null,
-        snapshot_status: event?.status ?? "UPCOMING",
-        snapshot_venue: event?.venue ?? "",
-        snapshot_mode: event?.mode ?? "OFFLINE",
-        snapshot_eventType: event?.eventType ?? "WORKSHOP",
-      });
-    });
+    if (!res.ok) {
+      toast.error(res.message);
+      return;
+    }
 
     setAlreadyRegistered(true);
-    setRegistrationCount((prev) => (prev ?? 0) + 1);
-    toast.success("You're registered! 🎉");
-
-    // ── Send confirmation email after successful registration ──
-    try {
-      // Format event date for email
-      const eventDate = event?.startDate
-        ? new Date(event.startDate).toLocaleDateString("en-US", {
-            day: "numeric",
-            month: "long",
-            year: "numeric",
-          })
-        : "TBA";
-
-      // Send email via local API route (avoids CORS issues)
-      await fetch("/api/send-email", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          mail: user.email ?? "",
-          name: user.displayName ?? "",
-          event_name: event?.title ?? "Event",
-          date: eventDate,
-        }),
-      });
-      // Email sent successfully (non-blocking, no user feedback needed)
-    } catch (emailError) {
-      // Log email error but don't interrupt registration flow
-      console.error("Failed to send confirmation email:", emailError);
+    if (!res.alreadyRegistered) {
+      setRegistrationCount((prev) => (prev ?? 0) + 1);
+      toast.success("You're registered! 🎉");
+    } else {
+      toast.info("You're already registered for this event.");
     }
   }
 
@@ -881,16 +779,40 @@ export default function EventDetailPage() {
               )}
 
               <div className="flex wrap justify-center gap-4">
-                {event.status !== "COMPLETED" && !alreadyRegistered && (
-                  <button
-                    onClick={handleRegisterClick}
-                    disabled={registering}
-                    className="px-8 py-4 bg-[#1a1a1a] text-white rounded-full text-lg font-semibold hover:bg-[#2a2a2a] transition-colors flex items-center gap-2 disabled:opacity-60 disabled:cursor-not-allowed"
-                  >
-                    <Star className="w-5 h-5" />
-                    {registering ? "Checking…" : "Register Now"}
-                  </button>
-                )}
+                {event.status !== "COMPLETED" &&
+                  !alreadyRegistered &&
+                  event.isRegistrationOpen &&
+                  isUserEligibleForEvent(
+                    event.eligibilityCriteria,
+                    userProfile,
+                  ) && (
+                    <button
+                      onClick={handleRegisterClick}
+                      disabled={registering}
+                      className="px-8 py-4 bg-[#1a1a1a] text-white rounded-full text-lg font-semibold hover:bg-[#2a2a2a] transition-colors flex items-center gap-2 disabled:opacity-60 disabled:cursor-not-allowed"
+                    >
+                      <Star className="w-5 h-5" />
+                      {registering ? "Checking…" : "Register Now"}
+                    </button>
+                  )}
+                {event.status !== "COMPLETED" &&
+                  !alreadyRegistered &&
+                  event.isRegistrationOpen &&
+                  !isUserEligibleForEvent(
+                    event.eligibilityCriteria,
+                    userProfile,
+                  ) && (
+                    <div className="px-8 py-4 bg-red-600/90 text-white rounded-full text-lg font-semibold flex items-center gap-2">
+                      Not Eligible for this Event
+                    </div>
+                  )}
+                {event.status !== "COMPLETED" &&
+                  !alreadyRegistered &&
+                  !event.isRegistrationOpen && (
+                    <div className="px-8 py-4 bg-stone-700 text-white rounded-full text-lg font-semibold flex items-center gap-2">
+                      Registration Closed
+                    </div>
+                  )}
                 {event.status !== "COMPLETED" && alreadyRegistered && (
                   <div className="px-8 py-4 bg-green-600 text-white rounded-full text-lg font-semibold flex items-center gap-2">
                     <CheckCircle className="w-5 h-5" />
