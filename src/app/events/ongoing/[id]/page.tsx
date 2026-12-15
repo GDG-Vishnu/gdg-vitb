@@ -10,19 +10,13 @@ import { motion } from "framer-motion";
 import {
   checkRegistrationEligibility,
   fetchAndCheckEligibility,
+  isUserEligibleForEvent,
+  registerForEvent,
 } from "@/services/registration.service";
 import { fetchEventDetail } from "@/lib/event-detail-cache";
 import { useAuth } from "@/contexts/AuthContext";
-import { getCurrentYearOfStudy } from "@/lib/roll-number";
 import { toast } from "sonner";
-import {
-  doc,
-  getDoc,
-  collection,
-  getCountFromServer,
-  runTransaction,
-  serverTimestamp,
-} from "firebase/firestore";
+import { doc, getDoc } from "firebase/firestore";
 import { db, auth } from "@/lib/firebase-client";
 import {
   ArrowLeft,
@@ -647,34 +641,13 @@ export default function OngoingEventDetailPage() {
 
   /* ── Eligibility check ────────────────────────────────── */
   function isUserEligible(): boolean {
-    if (!event || !userProfile) return true; // optimistic when no profile loaded
-    const admissionYear = userProfile.admissionYear ?? 0;
-    const isLateralEntry = userProfile.isLateralEntry ?? false;
-    const currentYear =
-      admissionYear > 0
-        ? getCurrentYearOfStudy(admissionYear, isLateralEntry)
-        : null;
-    const yearOfGrad = event.eligibilityCriteria?.yearOfGrad ?? [];
-    if (yearOfGrad.length > 0 && currentYear != null) {
-      const idx = currentYear - 1;
-      if (idx < 0 || idx >= yearOfGrad.length || !yearOfGrad[idx]) return false;
-    }
-    const eligibleDepts =
-      event.eligibilityCriteria?.Dept?.filter(Boolean) ?? [];
-    if (eligibleDepts.length > 0 && userProfile.branch) {
-      const normalized = eligibleDepts.map((d) => d.trim().toLowerCase());
-      if (!normalized.includes(userProfile.branch.trim().toLowerCase()))
-        return false;
-    }
-    return true;
+    return isUserEligibleForEvent(event?.eligibilityCriteria, userProfile);
   }
 
   /* ── Registration ─────────────────────────────────────── */
   async function registerDirectly() {
     const user = auth.currentUser;
     if (!user || !event) return;
-    const regId = `${user.uid}_${eventId}`;
-    const phoneNumber: string = userProfile?.phoneNumber ?? "";
 
     if (!event.isRegistrationOpen) {
       toast.error("Registrations are closed for this event.");
@@ -686,101 +659,27 @@ export default function OngoingEventDetailPage() {
       return;
     }
 
-    if (event.maxParticipants > 0) {
-      const regColRef = collection(
-        db,
-        "managed_events",
-        eventId,
-        "registrations",
-      );
-      const countSnap = await getCountFromServer(regColRef);
-      if (countSnap.data().count >= event.maxParticipants) {
-        toast.error(`Registrations full (${event.maxParticipants} max).`);
-        return;
-      }
+    if (!isUserEligible()) {
+      toast.error("You are not eligible for this event.");
+      return;
     }
 
-    const eventRegRef = doc(
-      db,
-      "managed_events",
+    const res = await registerForEvent(
       eventId,
-      "registrations",
-      regId,
-    );
-    const userRegRef = doc(
-      db,
-      "client_users",
-      user.uid,
-      "registrations",
-      eventId,
+      event.title,
+      event.startDate,
     );
 
-    await runTransaction(db, async (tx) => {
-      const eventDocRef = doc(db, "managed_events", eventId);
-      const freshEventSnap = await tx.get(eventDocRef);
-      if (
-        freshEventSnap.exists() &&
-        freshEventSnap.data()?.isRegistrationOpen === false
-      ) {
-        throw new Error("REGISTRATION_CLOSED");
-      }
-      const snap = await tx.get(userRegRef);
-      if (snap.exists()) {
-        setAlreadyRegistered(true);
-        return;
-      }
-      tx.set(eventRegRef, {
-        userId: user.uid,
-        name: user.displayName ?? "",
-        email: user.email ?? "",
-        phone: phoneNumber,
-        registrationType: "Individual",
-        registeredAt: serverTimestamp(),
-        isCheckedIn: false,
-        checkedInAt: null,
-      });
-      tx.set(userRegRef, {
-        event_id: eventId,
-        event_name: event.title ?? "Unknown Event",
-        event_date: new Date().toISOString(),
-        isAttended: false,
-        certificationLink: "",
-        // ── Event snapshot (for profile page — avoids N+1 reads) ──
-        snapshot_title: event.title ?? "",
-        snapshot_bannerImage: event.bannerImage ?? "",
-        snapshot_posterImage: event.posterImage ?? "",
-        snapshot_startDate: event.startDate ?? null,
-        snapshot_endDate: event.endDate ?? null,
-        snapshot_status: event.status ?? "ONGOING",
-        snapshot_venue: event.venue ?? "",
-        snapshot_mode: event.mode ?? "OFFLINE",
-        snapshot_eventType: event.eventType ?? "WORKSHOP",
-      });
-    });
+    if (!res.ok) {
+      toast.error(res.message);
+      return;
+    }
 
     setAlreadyRegistered(true);
-    toast.success("You're registered! 🎉");
-
-    try {
-      const eventDate = event.startDate
-        ? new Date(event.startDate).toLocaleDateString("en-US", {
-            day: "numeric",
-            month: "long",
-            year: "numeric",
-          })
-        : "TBA";
-      await fetch("/api/send-email", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          mail: user.email ?? "",
-          name: user.displayName ?? "",
-          event_name: event.title ?? "Event",
-          date: eventDate,
-        }),
-      });
-    } catch (emailError) {
-      console.error("Failed to send confirmation email:", emailError);
+    if (!res.alreadyRegistered) {
+      toast.success("You're registered! 🎉");
+    } else {
+      toast.info("You're already registered for this event.");
     }
   }
 

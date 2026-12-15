@@ -1,5 +1,6 @@
 import { initializeApp, getApps, cert, App } from "firebase-admin/app";
 import { getFirestore, Firestore } from "firebase-admin/firestore";
+import { getAuth, Auth } from "firebase-admin/auth";
 
 /**
  * Firebase Admin SDK — server-side only (API routes, server components).
@@ -36,5 +37,6 @@ function getAdminApp(): App {
 
 const adminApp: App = getAdminApp();
 const adminDb: Firestore = getFirestore(adminApp);
+const adminAuth: Auth = getAuth(adminApp);
 
-export { adminApp, adminDb };
+export { adminApp, adminDb, adminAuth };
