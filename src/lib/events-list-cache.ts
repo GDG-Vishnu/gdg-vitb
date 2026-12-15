@@ -10,6 +10,17 @@ let _cache: { data: unknown[]; expiresAt: number } | null = null;
 let _inflight: Promise<unknown[]> | null = null;
 
 /**
+ * Synchronously return the cached events list if it is still fresh, or `null`.
+ * Useful for initializing UI state (e.g. Navbar) without a flash or extra render.
+ */
+export function getCachedEventList<T = unknown>(): T[] | null {
+  if (_cache && Date.now() < _cache.expiresAt) {
+    return _cache.data as T[];
+  }
+  return null;
+}
+
+/**
  * Fetch the events list, returning the cached copy if it's still fresh.
  * Concurrent callers share the same in-flight request (request dedup).
  */

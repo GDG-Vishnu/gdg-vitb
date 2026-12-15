@@ -115,7 +115,11 @@ export async function POST(
       }
 
       if (userRegSnap.exists) {
-        return { alreadyRegistered: true };
+        return {
+          alreadyRegistered: true,
+          whatsappLink: ev.whatsappLink ?? "",
+          googleSheetId: ev.googleSheetId ?? "",
+        };
       }
 
       const maxParticipants = Number(ev.maxParticipants ?? 0);
@@ -163,7 +167,11 @@ export async function POST(
         snapshot_eventType: ev.eventType ?? "WORKSHOP",
       });
 
-      return { alreadyRegistered: false };
+      return {
+        alreadyRegistered: false,
+        whatsappLink: ev.whatsappLink ?? "",
+        googleSheetId: ev.googleSheetId ?? "",
+      };
     });
 
     return NextResponse.json({ success: true, ...result });

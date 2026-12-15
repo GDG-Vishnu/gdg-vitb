@@ -143,6 +143,8 @@ export async function registerForEvent(
 
   const payload = (await res.json().catch(() => ({}))) as {
     alreadyRegistered?: boolean;
+    whatsappLink?: string;
+    googleSheetId?: string;
     error?: string;
     code?: string;
   };
@@ -179,6 +181,8 @@ export async function registerForEvent(
         name: user.displayName ?? "",
         event_name: eventTitle ?? "Event",
         date: eventDate,
+        whatsapp_link: payload.whatsappLink ?? "",
+        sheet_id: payload.googleSheetId ?? "",
       }),
     }).catch((emailError) => {
       console.error("Failed to send confirmation email:", emailError);
