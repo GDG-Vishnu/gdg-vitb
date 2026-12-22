@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { adminDb } from "@/lib/firebase-admin";
 import type { EventSerialized } from "@/types/event";
 
-export const revalidate = 60; // ISR: revalidate every 60 seconds
+export const revalidate = 10; // ISR: revalidate every 10 seconds
 
 // ─── In-memory cache (server-side) ──────────────────────────
 // Survives across requests within the same Node.js process,
@@ -142,7 +142,7 @@ export async function GET() {
     return NextResponse.json(_cachedEvents, {
       headers: {
         "Cache-Control":
-          "public, max-age=60, s-maxage=60, stale-while-revalidate=300",
+          "public, max-age=10, s-maxage=10, stale-while-revalidate=30",
         "X-Cache": "HIT",
       },
     });
@@ -224,7 +224,7 @@ export async function GET() {
     return NextResponse.json(events, {
       headers: {
         "Cache-Control":
-          "public, max-age=60, s-maxage=60, stale-while-revalidate=300",
+          "public, max-age=10, s-maxage=10, stale-while-revalidate=30",
         "X-Cache": "MISS",
       },
     });
@@ -237,7 +237,7 @@ export async function GET() {
       return NextResponse.json(_cachedEvents, {
         headers: {
           "Cache-Control":
-            "public, max-age=60, s-maxage=60, stale-while-revalidate=300",
+            "public, max-age=10, s-maxage=10, stale-while-revalidate=30",
           "X-Cache": "STALE",
         },
       });
