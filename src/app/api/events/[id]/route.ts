@@ -6,7 +6,7 @@ export const revalidate = 10; // ISR: revalidate every 10 seconds
 
 // ─── Per-event in-memory cache ───────────────────────────────
 // Prevents repeat Firestore reads when multiple users open the same event page.
-const CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes
+const CACHE_TTL_MS = 10 * 1000; // 10 seconds
 const _eventCache = new Map<
   string,
   { event: EventSerialized; expiresAt: number }

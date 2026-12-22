@@ -262,7 +262,7 @@ export default function EventDetailPage() {
 
     (async () => {
       try {
-        // Uses in-memory JS cache (5 min TTL) — no network round-trip on repeat visits.
+        // Uses in-memory JS cache (10s TTL) — no network round-trip on repeat visits.
         const data = await fetchEventDetail(eventId);
         if (!mounted) return;
         setEvent(data as Event);
