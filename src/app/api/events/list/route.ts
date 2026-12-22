@@ -7,7 +7,7 @@ export const revalidate = 10; // ISR: revalidate every 10 seconds
 // ─── In-memory cache (server-side) ──────────────────────────
 // Survives across requests within the same Node.js process,
 // keeping Firestore reads to ~1 per TTL window instead of 1 per user.
-const CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes
+const CACHE_TTL_MS = 10 * 1000; // 10 seconds
 let _cachedEvents: EventSerialized[] | null = null;
 let _cacheExpiresAt = 0; // starts expired — forces fresh fetch on first request
 let _inflight: Promise<EventSerialized[]> | null = null;

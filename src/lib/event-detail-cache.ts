@@ -3,7 +3,7 @@
 // essentially static. The only field that changes is `status`.
 // This prevents a network round-trip every time the user opens the same event.
 
-const TTL_MS = 5 * 60 * 1000; // 5 minutes — matches the server-side cache
+const TTL_MS = 10 * 1000; // 10 seconds — matches the server-side cache
 
 const _cache = new Map<string, { data: unknown; expiresAt: number }>();
 const _inflight = new Map<string, Promise<unknown>>();
