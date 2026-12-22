@@ -2,7 +2,7 @@ import { NextResponse, NextRequest } from "next/server";
 import { adminDb } from "@/lib/firebase-admin";
 import type { EventSerialized } from "@/types/event";
 
-export const revalidate = 60; // ISR: revalidate every 60 seconds
+export const revalidate = 10; // ISR: revalidate every 10 seconds
 
 // ─── Per-event in-memory cache ───────────────────────────────
 // Prevents repeat Firestore reads when multiple users open the same event page.
@@ -43,7 +43,7 @@ export async function GET(
       return NextResponse.json(cached.event, {
         headers: {
           "Cache-Control":
-            "public, max-age=60, s-maxage=60, stale-while-revalidate=300",
+            "public, max-age=10, s-maxage=10, stale-while-revalidate=30",
           "X-Cache": "HIT",
         },
       });
@@ -124,7 +124,7 @@ export async function GET(
     return NextResponse.json(event, {
       headers: {
         "Cache-Control":
-          "public, max-age=60, s-maxage=60, stale-while-revalidate=300",
+          "public, max-age=10, s-maxage=10, stale-while-revalidate=30",
         "X-Cache": "MISS",
       },
     });
@@ -142,7 +142,7 @@ export async function GET(
       return NextResponse.json(stale.event, {
         headers: {
           "Cache-Control":
-            "public, max-age=60, s-maxage=60, stale-while-revalidate=300",
+            "public, max-age=10, s-maxage=10, stale-while-revalidate=30",
           "X-Cache": "STALE",
         },
       });
