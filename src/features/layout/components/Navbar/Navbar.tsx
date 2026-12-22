@@ -46,9 +46,11 @@ function Navbar({ className }: NavbarProps) {
     };
   }, []);
 
-  const visibleNavItems: NavItem[] = showOngoingTab
-    ? navItems
-    : navItems.filter((item) => item.href !== "/events/ongoing");
+  const visibleNavItems: NavItem[] = navItems.filter((item) => {
+    if (item.hidden) return false;
+    if (!showOngoingTab && item.href === "/events/ongoing") return false;
+    return true;
+  });
 
   // Track whether this is the first mount — animate only once
   const hasAnimated = useRef(false);
