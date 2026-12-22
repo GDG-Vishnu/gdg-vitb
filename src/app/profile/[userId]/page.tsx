@@ -100,8 +100,9 @@ export default function ProfilePage() {
         const eventId = r.event_id as string;
         if (!eventId) continue;
 
-        if (r.event_data) {
-          dates[eventId] = r.event_data as string;
+        const regDate = r.event_date ?? r.event_data;
+        if (regDate) {
+          dates[eventId] = regDate as string;
         }
 
         // Use the snapshot fields stored at registration time.

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { memo, useEffect, useRef, useState } from "react";
+import React, { memo, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { motion } from "framer-motion";
 import { cn } from "@/lib/utils";
@@ -9,7 +9,7 @@ import { NavbarDesktop } from "./NavbarDesktop";
 import { NavbarTablet } from "./NavbarTablet";
 import { NavbarMobile } from "./NavbarMobile";
 import { navItems } from "./constants";
-import { fetchEventList } from "@/lib/events-list-cache";
+import { fetchEventList, getCachedEventList } from "@/lib/events-list-cache";
 import { NavItem } from "./types";
 
 interface NavbarProps {
@@ -20,9 +20,18 @@ type NavbarEvent = {
   status?: string;
 };
 
+function hasActiveEvents(events: NavbarEvent[]): boolean {
+  return events.some(
+    (event) => event.status === "ONGOING" || event.status === "UPCOMING",
+  );
+}
+
 function Navbar({ className }: NavbarProps) {
   const { isMobile, isTablet, mounted } = useResponsive();
-  const [showOngoingTab, setShowOngoingTab] = useState(true);
+  const [showOngoingTab, setShowOngoingTab] = useState<boolean>(() => {
+    const cached = getCachedEventList<NavbarEvent>();
+    return cached ? hasActiveEvents(cached) : false;
+  });
 
   useEffect(() => {
     let isMounted = true;
@@ -30,15 +39,10 @@ function Navbar({ className }: NavbarProps) {
     fetchEventList<NavbarEvent>()
       .then((events) => {
         if (!isMounted) return;
-        const hasLiveOrUpcoming = events.some(
-          (event) => event.status === "ONGOING" || event.status === "UPCOMING",
-        );
-        setShowOngoingTab(hasLiveOrUpcoming);
+        setShowOngoingTab(hasActiveEvents(events));
       })
       .catch(() => {
-        if (!isMounted) return;
-        // Keep the tab visible on fetch failures to avoid hiding valid navigation.
-        setShowOngoingTab(true);
+        // Keep current visibility on transient errors instead of flashing
       });
 
     return () => {
@@ -46,11 +50,15 @@ function Navbar({ className }: NavbarProps) {
     };
   }, []);
 
-  const visibleNavItems: NavItem[] = navItems.filter((item) => {
-    if (item.hidden) return false;
-    if (!showOngoingTab && item.href === "/events/ongoing") return false;
-    return true;
-  });
+  const visibleNavItems: NavItem[] = useMemo(
+    () =>
+      navItems.filter((item) => {
+        if (item.hidden) return false;
+        if (!showOngoingTab && item.href === "/events/ongoing") return false;
+        return true;
+      }),
+    [showOngoingTab],
+  );
 
   // Track whether this is the first mount — animate only once
   const hasAnimated = useRef(false);

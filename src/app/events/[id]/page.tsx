@@ -9,7 +9,6 @@ import {
   Users,
   Tag,
   ArrowLeft,
-  Clock,
   Star,
   CheckCircle,
   Images,
@@ -25,6 +24,8 @@ import { LoadingEventDetail } from "@/components/loadingPage";
 import {
   checkRegistrationEligibility,
   fetchAndCheckEligibility,
+  isUserEligibleForEvent,
+  registerForEvent,
 } from "@/services/registration.service";
 import { fetchEventDetail } from "@/lib/event-detail-cache";
 import { useAuth } from "@/contexts/AuthContext";
@@ -34,8 +35,6 @@ import {
   getDoc,
   collection,
   getCountFromServer,
-  runTransaction,
-  serverTimestamp,
 } from "firebase/firestore";
 import { db, auth } from "@/lib/firebase-client";
 
@@ -59,11 +58,11 @@ type Event = {
   posterImage: string | null;
   bannerImage: string | null;
   eligibilityCriteria: { yearOfGrad: boolean[]; Dept: string[] };
-  executiveBoard: {
+  executiveBoard?: {
     organiser: string;
     coOrganiser: string;
     facilitator: string;
-  };
+  } | null;
   eventOfficials: {
     role: string;
     name: string;
@@ -81,9 +80,16 @@ type Event = {
 
 const DEFAULT_ACCENT = "#4285F4";
 
+function normalizeImageSrc(src: string | null | undefined): string | null {
+  if (!src) return null;
+  const trimmed = src.trim();
+  return trimmed ? trimmed : null;
+}
+
 function formatDate(dateStr: string | null): string {
   if (!dateStr) return "TBA";
   const date = new Date(dateStr);
+  if (Number.isNaN(date.getTime())) return "TBA";
   return date.toLocaleDateString("en-IN", {
     day: "numeric",
     month: "long",
@@ -154,124 +160,39 @@ export default function EventDetailPage() {
     if (!user || !params.id) return;
 
     const eventId = params.id as string;
-    const regId = `${user.uid}_${eventId}`;
 
-    // Phone number is already in the AuthContext profile — no extra fetch needed
-    const phoneNumber: string = userProfile?.phoneNumber ?? "";
-
-    // ── Check isRegistrationOpen (from already-loaded event state) ──
     if (!event?.isRegistrationOpen) {
       toast.error("Registrations are closed for this event.");
       return;
     }
 
-    // ── Check maxParticipants via server-side count (no doc downloads) ──
-    if (event?.maxParticipants > 0) {
-      const regColRef = collection(
-        db,
-        "managed_events",
-        eventId,
-        "registrations",
-      );
-      const countSnap = await getCountFromServer(regColRef);
-      if (countSnap.data().count >= event.maxParticipants) {
-        toast.error(
-          `Maximum participants (${event.maxParticipants}) reached. Registrations are full.`,
-        );
-        return;
-      }
+    if (event?.status === "COMPLETED") {
+      toast.error("This event has concluded. Registrations are closed.");
+      return;
     }
 
-    // Event's registrations subcollection
-    const eventRegRef = doc(
-      db,
-      "managed_events",
+    if (!isUserEligibleForEvent(event?.eligibilityCriteria, userProfile)) {
+      toast.error("You are not eligible for this event.");
+      return;
+    }
+
+    const res = await registerForEvent(
       eventId,
-      "registrations",
-      regId,
-    );
-    // User's registrations subcollection
-    const userRegRef = doc(
-      db,
-      "client_users",
-      user.uid,
-      "registrations",
-      eventId,
+      event?.title,
+      event?.startDate,
     );
 
-    await runTransaction(db, async (tx) => {
-      const userRegSnap = await tx.get(userRegRef);
-      if (userRegSnap.exists()) {
-        // Already registered
-        setAlreadyRegistered(true);
-        return;
-      }
-
-      // Write to managed_events/{eventId}/registrations subcollection (event-centric)
-      tx.set(eventRegRef, {
-        userId: user.uid,
-        name: user.displayName ?? "",
-        email: user.email ?? "",
-        phone: phoneNumber,
-        registrationType: "Individual",
-        registeredAt: serverTimestamp(),
-        isCheckedIn: false,
-        checkedInAt: null,
-      });
-
-      // Write to client_users/{userId}/registrations subcollection
-      // Store a snapshot of the event so the profile page never needs extra reads.
-      tx.set(userRegRef, {
-        event_id: eventId,
-        event_name: event?.title ?? "Unknown Event",
-        event_data: new Date().toISOString(),
-        isAttended: false,
-        certificationLink: "",
-        // ── Event snapshot (for profile page — avoids N+1 reads) ──
-        snapshot_title: event?.title ?? "",
-        snapshot_bannerImage: event?.bannerImage ?? "",
-        snapshot_posterImage: event?.posterImage ?? "",
-        snapshot_startDate: event?.startDate ?? null,
-        snapshot_endDate: event?.endDate ?? null,
-        snapshot_status: event?.status ?? "UPCOMING",
-        snapshot_venue: event?.venue ?? "",
-        snapshot_mode: event?.mode ?? "OFFLINE",
-        snapshot_eventType: event?.eventType ?? "WORKSHOP",
-      });
-    });
+    if (!res.ok) {
+      toast.error(res.message);
+      return;
+    }
 
     setAlreadyRegistered(true);
-    setRegistrationCount((prev) => (prev ?? 0) + 1);
-    toast.success("You're registered! 🎉");
-
-    // ── Send confirmation email after successful registration ──
-    try {
-      // Format event date for email
-      const eventDate = event?.startDate
-        ? new Date(event.startDate).toLocaleDateString("en-US", {
-            day: "numeric",
-            month: "long",
-            year: "numeric",
-          })
-        : "TBA";
-
-      // Send email via local API route (avoids CORS issues)
-      await fetch("/api/send-email", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          mail: user.email ?? "",
-          name: user.displayName ?? "",
-          event_name: event?.title ?? "Event",
-          date: eventDate,
-        }),
-      });
-      // Email sent successfully (non-blocking, no user feedback needed)
-    } catch (emailError) {
-      // Log email error but don't interrupt registration flow
-      console.error("Failed to send confirmation email:", emailError);
+    if (!res.alreadyRegistered) {
+      setRegistrationCount((prev) => (prev ?? 0) + 1);
+      toast.success("You're registered! 🎉");
+    } else {
+      toast.info("You're already registered for this event.");
     }
   }
 
@@ -335,6 +256,9 @@ export default function EventDetailPage() {
   useEffect(() => {
     let mounted = true;
     const eventId = params.id as string;
+    setImageLoaded(false);
+    setAlreadyRegistered(false);
+    setError(null);
 
     (async () => {
       try {
@@ -419,6 +343,11 @@ export default function EventDetailPage() {
   }
 
   const ACCENT_COLOR = event.Theme?.[0] || DEFAULT_ACCENT;
+  const bannerSrc = normalizeImageSrc(event.bannerImage);
+  const posterSrc = normalizeImageSrc(event.posterImage);
+  const gallerySlides = (event.eventGallery ?? [])
+    .map((u) => normalizeImageSrc(u))
+    .filter((u): u is string => Boolean(u));
 
   return (
     <div
@@ -444,38 +373,49 @@ export default function EventDetailPage() {
             </Link>
           </div>
 
-          {/* Event Image Banner */}
-          {(event.bannerImage || event.posterImage) && (
-            <div
-              className="w-full mb-6 rounded-2xl overflow-hidden shadow-lg relative"
-              style={{ maxWidth: 1394, height: 315 }}
-            >
-              {!imageLoaded && (
-                <div className="absolute inset-0 bg-zinc-900 animate-pulse flex items-center justify-center z-10">
-                  <div className="w-10 h-10 border-4 border-primary/20 border-t-primary rounded-full animate-spin" />
-                </div>
-              )}
-              <picture>
-                {/* Desktop image (≥1024px) */}
-                {event.bannerImage && (
-                  <source
-                    media="(min-width: 1024px)"
-                    srcSet={event.bannerImage}
-                  />
+          {/* Event Image Banner — 1:1 poster on mobile, wide banner on desktop */}
+          {(bannerSrc || posterSrc) && (
+            <>
+              <div className="lg:hidden w-full mb-6 rounded-2xl overflow-hidden shadow-lg relative">
+                {!imageLoaded && (
+                  <div className="absolute inset-0 bg-zinc-900 animate-pulse flex items-center justify-center z-10 min-h-40">
+                    <div className="w-10 h-10 border-4 border-primary/20 border-t-primary rounded-full animate-spin" />
+                  </div>
                 )}
-
-                {/* Mobile image (<1024px) */}
                 <img
-                  src={event.posterImage || event.bannerImage || ""}
+                  src={posterSrc || bannerSrc || ""}
                   alt={event.title}
-                  className={`w-full h-full object-cover transition-opacity duration-700 ${
+                  loading="eager"
+                  className={`w-full h-auto transition-opacity duration-700 ${
                     imageLoaded ? "opacity-100" : "opacity-0"
                   }`}
-                  style={{ width: "100%", height: 315 }}
                   onLoad={() => setImageLoaded(true)}
+                  onError={() => setImageLoaded(true)}
                 />
-              </picture>
-            </div>
+              </div>
+              <div
+                className="hidden lg:block w-full mb-6 rounded-2xl overflow-hidden shadow-lg relative"
+                style={{ maxWidth: 1394, height: 315 }}
+              >
+                {!imageLoaded && (
+                  <div className="absolute inset-0 bg-zinc-900 animate-pulse flex items-center justify-center z-10">
+                    <div className="w-10 h-10 border-4 border-primary/20 border-t-primary rounded-full animate-spin" />
+                  </div>
+                )}
+                <Image
+                  src={bannerSrc || posterSrc || ""}
+                  alt={event.title}
+                  fill
+                  priority
+                  sizes="100vw"
+                  className={`object-cover transition-opacity duration-700 ${
+                    imageLoaded ? "opacity-100" : "opacity-0"
+                  }`}
+                  onLoad={() => setImageLoaded(true)}
+                  onError={() => setImageLoaded(true)}
+                />
+              </div>
+            </>
           )}
           <div className="flex flex-col flex-wrap sm:flex-row sm:justify-center sm:items-center w-full">
             <ParticipantBadge
@@ -522,7 +462,7 @@ export default function EventDetailPage() {
         </div>
 
         {/* ── Event Gallery ── */}
-        {event.eventGallery && event.eventGallery.length > 0 && (
+        {gallerySlides.length > 0 && (
           <div className="max-w-7xl mx-auto rounded-[32px] overflow-hidden bg-[#111111] px-6 md:px-12 lg:px-20 py-8 md:py-14 mt-4">
             <div className="relative rounded-[32px]">
               <div
@@ -548,10 +488,12 @@ export default function EventDetailPage() {
                   </h2>
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4">
-                  {event.eventGallery.map((url, index) => (
-                    <div
-                      key={index}
-                      className="overflow-hidden rounded-xl cursor-pointer hover:opacity-90 transition-opacity"
+                  {gallerySlides.map((url, index) => (
+                    <button
+                      key={`${url}-${index}`}
+                      type="button"
+                      aria-label={`Open gallery image ${index + 1} of ${event.title}`}
+                      className="overflow-hidden rounded-xl cursor-pointer hover:opacity-90 transition-opacity focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
                       onClick={() => {
                         setLightboxIndex(index);
                         setLightboxOpen(true);
@@ -562,21 +504,21 @@ export default function EventDetailPage() {
                         alt={`${event.title} gallery ${index + 1}`}
                         width={400}
                         height={300}
+                        loading="lazy"
+                        sizes="(max-width: 768px) 100vw, (max-width: 1200px) 50vw, 33vw"
                         className="w-full h-60 object-cover"
                       />
-                    </div>
+                    </button>
                   ))}
                 </div>
                 <Lightbox
                   open={lightboxOpen}
                   close={() => setLightboxOpen(false)}
                   index={lightboxIndex}
-                  slides={event.eventGallery.map((url) => ({
+                  slides={gallerySlides.map((url) => ({
                     src: url,
-                    width: 1600,
-                    height: 900,
                   }))}
-                  plugins={[Thumbnails]}
+                  plugins={[Thumbnails, Zoom]}
                   render={{ slide: NextJsImage }}
                 />
               </div>
@@ -605,7 +547,7 @@ export default function EventDetailPage() {
                 src="/about_page_eye.png"
                 alt=""
                 aria-hidden
-                className="absolute -top-6 left-0 w-30 h-30 object-contain pointer-events-none select-none"
+                className="absolute -top-6 left-0 w-16 h-16 sm:w-30 sm:h-30 object-contain pointer-events-none select-none"
               />
               <h1 className="text-3xl font-bold text-white font-productSans">
                 About the Event{" "}
@@ -685,8 +627,9 @@ export default function EventDetailPage() {
               {/* Right Half - Organizers + Tags */}
               <div className="flex flex-col gap-8">
                 {/* Organizers */}
-                {(event.executiveBoard.organiser ||
-                  event.executiveBoard.coOrganiser) && (
+                {(event.executiveBoard?.organiser ||
+                  event.executiveBoard?.coOrganiser ||
+                  event.executiveBoard?.facilitator) && (
                   <div>
                     <div className="flex items-center mb-6">
                       <Users className="w-10 h-10 text-green-400" />
@@ -696,7 +639,7 @@ export default function EventDetailPage() {
                     </div>
 
                     <div className="flex flex-wrap gap-4">
-                      {event.executiveBoard.organiser && (
+                      {event.executiveBoard?.organiser && (
                         <div className="flex items-center gap-3 p-4 bg-[#1a1a1a] rounded-2xl border border-stone-800 flex-1 min-w-[200px]">
                           <div
                             className="w-12 h-12 rounded-full flex items-center justify-center"
@@ -712,12 +655,12 @@ export default function EventDetailPage() {
                           <div>
                             <p className="text-stone-400 text-xs">Organizer</p>
                             <p className="text-white text-base font-semibold">
-                              {event.executiveBoard.organiser}
+                              {event.executiveBoard?.organiser}
                             </p>
                           </div>
                         </div>
                       )}
-                      {event.executiveBoard.coOrganiser && (
+                      {event.executiveBoard?.coOrganiser && (
                         <div className="flex items-center gap-3 p-4 bg-[#1a1a1a] rounded-2xl border border-stone-800 flex-1 min-w-[200px]">
                           <div
                             className="w-12 h-12 rounded-full flex items-center justify-center"
@@ -735,12 +678,12 @@ export default function EventDetailPage() {
                               Co-Organizer
                             </p>
                             <p className="text-white text-base font-semibold">
-                              {event.executiveBoard.coOrganiser}
+                              {event.executiveBoard?.coOrganiser}
                             </p>
                           </div>
                         </div>
                       )}
-                      {event.executiveBoard.facilitator && (
+                      {event.executiveBoard?.facilitator && (
                         <div className="flex items-center gap-3 p-4 bg-[#1a1a1a] rounded-2xl border border-stone-800 flex-1 min-w-[200px]">
                           <div
                             className="w-12 h-12 rounded-full flex items-center justify-center"
@@ -758,7 +701,7 @@ export default function EventDetailPage() {
                               Facilitator
                             </p>
                             <p className="text-white text-base font-semibold">
-                              {event.executiveBoard.facilitator}
+                              {event.executiveBoard?.facilitator}
                             </p>
                           </div>
                         </div>
@@ -836,16 +779,40 @@ export default function EventDetailPage() {
               )}
 
               <div className="flex wrap justify-center gap-4">
-                {event.status !== "COMPLETED" && !alreadyRegistered && (
-                  <button
-                    onClick={handleRegisterClick}
-                    disabled={registering}
-                    className="px-8 py-4 bg-[#1a1a1a] text-white rounded-full text-lg font-semibold hover:bg-[#2a2a2a] transition-colors flex items-center gap-2 disabled:opacity-60 disabled:cursor-not-allowed"
-                  >
-                    <Star className="w-5 h-5" />
-                    {registering ? "Checking…" : "Register Now"}
-                  </button>
-                )}
+                {event.status !== "COMPLETED" &&
+                  !alreadyRegistered &&
+                  event.isRegistrationOpen &&
+                  isUserEligibleForEvent(
+                    event.eligibilityCriteria,
+                    userProfile,
+                  ) && (
+                    <button
+                      onClick={handleRegisterClick}
+                      disabled={registering}
+                      className="px-8 py-4 bg-[#1a1a1a] text-white rounded-full text-lg font-semibold hover:bg-[#2a2a2a] transition-colors flex items-center gap-2 disabled:opacity-60 disabled:cursor-not-allowed"
+                    >
+                      <Star className="w-5 h-5" />
+                      {registering ? "Checking…" : "Register Now"}
+                    </button>
+                  )}
+                {event.status !== "COMPLETED" &&
+                  !alreadyRegistered &&
+                  event.isRegistrationOpen &&
+                  !isUserEligibleForEvent(
+                    event.eligibilityCriteria,
+                    userProfile,
+                  ) && (
+                    <div className="px-8 py-4 bg-red-600/90 text-white rounded-full text-lg font-semibold flex items-center gap-2">
+                      Not Eligible for this Event
+                    </div>
+                  )}
+                {event.status !== "COMPLETED" &&
+                  !alreadyRegistered &&
+                  !event.isRegistrationOpen && (
+                    <div className="px-8 py-4 bg-stone-700 text-white rounded-full text-lg font-semibold flex items-center gap-2">
+                      Registration Closed
+                    </div>
+                  )}
                 {event.status !== "COMPLETED" && alreadyRegistered && (
                   <div className="px-8 py-4 bg-green-600 text-white rounded-full text-lg font-semibold flex items-center gap-2">
                     <CheckCircle className="w-5 h-5" />
@@ -876,8 +843,9 @@ interface ParticipantBadgeProps {
   bgColor?: string;
 }
 
+
 function ParticipantBadge({
-  text = "500+",
+  text = "Info",
   className = "",
   icon,
   bgColor = "#f75590",
@@ -886,34 +854,25 @@ function ParticipantBadge({
     <div
       role="group"
       aria-label={text ? `badge ${text}` : "badge"}
-      className={`flex items-center bg-[#1a1a1a] rounded-full pr-3 md:pr-6 mb-4 ${className}`}
-      style={{ height: "48px" }}
+      className={`flex items-center bg-[#1a1a1a] rounded-full pr-3 md:pr-6 mb-4 min-h-[48px] py-1 ${className}`}
     >
-      {/* Colored circle with icon */}
+      {/* Colored circle with uniform icon padding */}
       <div
-        className="flex-shrink-0 flex justify-center items-center rounded-full m-1"
-        // responsive sizes: w-10 h-10 on mobile, w-11 h-11 on md+
-        style={{
-          width: 40, // keeps exact pixel width if you prefer; could replace with className "w-10 h-10 md:w-11 md:h-11"
-          height: 40,
-          backgroundColor: bgColor,
-        }}
+        className="flex-shrink-0 flex justify-center items-center rounded-full m-1 w-10 h-10 p-2"
+        style={{ backgroundColor: bgColor }}
       >
         {icon ? (
           icon
         ) : (
-          <User className="w-6 h-6 md:w-8 md:h-8 text-white" strokeWidth={2} />
+          <User className="w-full h-full text-white" strokeWidth={2} />
         )}
       </div>
 
-      {/* Count text */}
-      <span
-        className="text-white font-semibold ml-3 md:ml-4 truncate"
-        // responsive font-size: text-lg on mobile, text-2xl from md up
-        style={{ fontSize: 18 }}
-      >
+      {/* Badge text */}
+      <span className="text-white font-semibold ml-3 md:ml-4 truncate text-lg">
         {text}
       </span>
     </div>
   );
 }
+

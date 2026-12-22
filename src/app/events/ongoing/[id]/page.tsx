@@ -10,19 +10,13 @@ import { motion } from "framer-motion";
 import {
   checkRegistrationEligibility,
   fetchAndCheckEligibility,
+  isUserEligibleForEvent,
+  registerForEvent,
 } from "@/services/registration.service";
 import { fetchEventDetail } from "@/lib/event-detail-cache";
 import { useAuth } from "@/contexts/AuthContext";
-import { getCurrentYearOfStudy } from "@/lib/roll-number";
 import { toast } from "sonner";
-import {
-  doc,
-  getDoc,
-  collection,
-  getCountFromServer,
-  runTransaction,
-  serverTimestamp,
-} from "firebase/firestore";
+import { doc, getDoc } from "firebase/firestore";
 import { db, auth } from "@/lib/firebase-client";
 import {
   ArrowLeft,
@@ -30,14 +24,10 @@ import {
   Calendar,
   Clock,
   Users,
-  Star,
   CheckCircle,
   ChevronDown,
   Github,
   User,
-  Globe,
-  Monitor,
-  Wifi,
 } from "lucide-react";
 
 /* ─── Types ──────────────────────────────────────────────── */
@@ -89,7 +79,9 @@ type OngoingEvent = {
 
 function formatDate(dateStr: string | null): string {
   if (!dateStr) return "TBA";
-  return new Date(dateStr).toLocaleDateString("en-IN", {
+  const d = new Date(dateStr);
+  if (Number.isNaN(d.getTime())) return "TBA";
+  return d.toLocaleDateString("en-IN", {
     day: "numeric",
     month: "short",
     year: "numeric",
@@ -98,7 +90,9 @@ function formatDate(dateStr: string | null): string {
 
 function formatTime(dateStr: string | null): string {
   if (!dateStr) return "";
-  return new Date(dateStr).toLocaleTimeString("en-IN", {
+  const d = new Date(dateStr);
+  if (Number.isNaN(d.getTime())) return "";
+  return d.toLocaleTimeString("en-IN", {
     hour: "2-digit",
     minute: "2-digit",
   });
@@ -140,15 +134,24 @@ function EventHeroCard({
   return (
     <div className="flex flex-col sm:flex-row gap-6 sm:gap-8 border-2 border-black shadow-[6px_6px_0px_0px_rgba(0,0,0,1)] p-5 sm:p-7 lg:p-10 bg-[#C3ECF6] min-h-[420px] sm:min-h-[500px]">
       {/* ── Left: Poster image ────────────────────────────── */}
-      {event.posterImage && (
-        <div className="w-full sm:w-[240px] lg:w-[320px] flex-shrink-0">
+      <div className="w-full sm:w-[240px] lg:w-[320px] flex-shrink-0">
+        {event.posterImage?.trim() ? (
           <img
-            src={event.posterImage}
+            src={event.posterImage.trim()}
             alt={event.title}
+            loading="lazy"
             className="w-full h-72 sm:h-full object-cover border-2 border-black shadow-[4px_4px_0px_0px_rgba(0,0,0,1)]"
           />
-        </div>
-      )}
+        ) : (
+          <div
+            role="img"
+            aria-label={`${event.title} poster placeholder`}
+            className="w-full h-72 sm:h-full flex items-center justify-center border-2 border-dashed border-stone-400 bg-white/60 text-4xl font-bold text-stone-500"
+          >
+            {event.title.charAt(0).toUpperCase()}
+          </div>
+        )}
+      </div>
 
       {/* ── Right: Content (grows) ────────────────────────── */}
       <div className="flex flex-col gap-4 flex-1 min-w-0">
@@ -241,10 +244,11 @@ function OrganizingTeamCard({
 }: {
   executiveBoard: OngoingEvent["executiveBoard"];
 }) {
+  const board = executiveBoard ?? { organiser: "", coOrganiser: "", facilitator: "" };
   const members = [
-    { label: "Organizer", name: executiveBoard.organiser },
-    { label: "Co-Organizer", name: executiveBoard.coOrganiser },
-    { label: "Facilitator", name: executiveBoard.facilitator },
+    { label: "Organizer", name: board.organiser },
+    { label: "Co-Organizer", name: board.coOrganiser },
+    { label: "Facilitator", name: board.facilitator },
   ].filter((m) => m.name);
 
   if (members.length === 0) return null;
@@ -328,23 +332,9 @@ function EligibilityCard({
    SPEAKER CARD (alternating layout)
    ═══════════════════════════════════════════════════════════ */
 
-const SPEAKER_IMAGE_FALLBACKS: Record<string, string> = {
-  narashima:
-    "https://res.cloudinary.com/dlupkibvq/image/upload/v1767886987/ngv6uefackvxzjz1rozc.png",
-  narasimha:
-    "https://res.cloudinary.com/dlupkibvq/image/upload/v1767886987/ngv6uefackvxzjz1rozc.png",
-  naidu:
-    "https://res.cloudinary.com/dlupkibvq/image/upload/v1767886987/ngv6uefackvxzjz1rozc.png",
-  ganesh:
-    "https://res.cloudinary.com/dlupkibvq/image/upload/Ganesh_Android_lead_ctuyis.png",
-};
-
 function resolveSpeakerImage(official: EventOfficial): string | null {
+  // Prefer explicit imageUrl; otherwise use generic placeholder (no name hardcoding).
   if (official.imageUrl) return official.imageUrl;
-  const words = official.name.toLowerCase().split(/\s+/);
-  for (const word of words) {
-    if (SPEAKER_IMAGE_FALLBACKS[word]) return SPEAKER_IMAGE_FALLBACKS[word];
-  }
   return null;
 }
 
@@ -399,7 +389,7 @@ function SpeakerCard({
 
         {/* SpeakerDescription */}
         {official.bio && (
-          <p className="text-[15px] leading-relaxed text-gray-700 font-productSans line-clamp-6">
+          <p className="text-[15px] leading-relaxed text-gray-700 font-productSans">
             {official.bio}
           </p>
         )}
@@ -444,8 +434,12 @@ function SpeakersSection({ officials }: { officials: EventOfficial[] }) {
         SPEAKERS & GUESTS
       </h3>
       <div className="flex flex-col gap-8 w-full">
-        {officials.map((official, i) => (
-          <SpeakerCard key={i} official={official} reverse={i % 2 !== 0} />
+        {officials.map((official) => (
+          <SpeakerCard
+            key={`${official.email || official.name}`}
+            official={official}
+            reverse={officials.indexOf(official) % 2 !== 0}
+          />
         ))}
       </div>
     </div>
@@ -464,13 +458,13 @@ function KeyHighlightsSection({ highlights }: { highlights: string[] }) {
         KEY HIGHLIGHTS
       </h3>
       <div className="flex flex-wrap w-full flex-col gap-3">
-        {highlights.map((highlight, i) => (
+        {highlights.map((highlight, idx) => (
           <div
-            key={i}
+            key={`${highlight.slice(0, 48)}-${idx}`}
             className="flex items-start gap-2 border-2 border-black shadow-[2px_2px_0px_0px_rgba(0,0,0,1)] p-3 bg-white flex-1 min-w-[200px]"
           >
             <span className="flex-shrink-0 w-6 h-6 bg-[#CCF6C5]  border-2 border-black rounded-none flex items-center justify-center text-black text-xs font-bold">
-              {i + 1}
+              {idx + 1}
             </span>
             <span className="text-stone-800 font-productSans text-sm leading-relaxed">
               {highlight}
@@ -494,13 +488,13 @@ function RulesSection({ rules }: { rules: { rule: string }[] }) {
         Rules & Guidelines
       </h3>
       <div className="flex flex-col w-full gap-2">
-        {rules.map((r, i) => (
+        {rules.map((r, idx) => (
           <div
-            key={i}
+            key={`${r.rule.slice(0, 48)}-${idx}`}
             className="flex items-start gap-3 bg-white border-2 border-black p-3 shadow-[2px_2px_0px_0px_rgba(0,0,0,1)]"
           >
             <span className="flex-shrink-0 w-6 h-6 bg-[#F8D8D8] text-black border-2 border-black flex items-center justify-center text-xs font-bold">
-              {i + 1}
+              {idx + 1}
             </span>
             <span className="text-stone-800 font-productSans text-sm leading-relaxed">
               {r.rule}
@@ -519,33 +513,37 @@ function RulesSection({ rules }: { rules: { rule: string }[] }) {
 function FAQItem({ question, answer }: { question: string; answer: string }) {
   const [open, setOpen] = useState(false);
   return (
-    <button
-      onClick={() => setOpen(!open)}
+    <div
       className={`w-full text-left border-2 border-black p-4 transition-all duration-200 ${
         open
           ? "bg-yellow-200 shadow-[4px_4px_0px_0px_rgba(0,0,0,1)]"
           : "bg-white shadow-[3px_3px_0px_0px_rgba(0,0,0,1)] hover:-translate-x-0.5 hover:-translate-y-0.5 hover:shadow-[5px_5px_0px_0px_rgba(0,0,0,1)]"
       }`}
     >
-      <div className="flex items-center justify-between gap-3">
+      <button
+        type="button"
+        onClick={() => setOpen(!open)}
+        aria-expanded={open}
+        className="flex w-full items-center justify-between gap-3 text-left"
+      >
         <span className="font-semibold text-black font-productSans text-sm md:text-base">
           {question}
         </span>
-        <div className="flex-shrink-0 bg-black text-white w-7 h-7 flex items-center justify-center border-2 border-black">
+        <span className="flex-shrink-0 bg-black text-white w-7 h-7 flex items-center justify-center border-2 border-black">
           <ChevronDown
             className={`w-4 h-4 transition-transform duration-200 ${open ? "rotate-180" : ""}`}
           />
-        </div>
-      </div>
+        </span>
+      </button>
       <div
         className="overflow-hidden transition-all duration-300"
-        style={{ maxHeight: open ? "600px" : "0px" }}
+        style={{ maxHeight: open ? "none" : "0px" }}
       >
         <p className="pt-3 text-stone-700 font-productSans text-sm leading-relaxed">
           {answer}
         </p>
       </div>
-    </button>
+    </div>
   );
 }
 
@@ -562,8 +560,12 @@ function FAQSection({
         FAQs
       </h3>
       <div className="flex flex-col gap-3">
-        {faqs.map((faq, i) => (
-          <FAQItem key={i} question={faq.question} answer={faq.answer} />
+        {faqs.map((faq) => (
+          <FAQItem
+            key={`${faq.question.slice(0, 48)}`}
+            question={faq.question}
+            answer={faq.answer}
+          />
         ))}
       </div>
     </div>
@@ -639,120 +641,45 @@ export default function OngoingEventDetailPage() {
 
   /* ── Eligibility check ────────────────────────────────── */
   function isUserEligible(): boolean {
-    if (!event || !userProfile) return true; // optimistic when no profile loaded
-    const admissionYear = userProfile.admissionYear ?? 0;
-    const isLateralEntry = userProfile.isLateralEntry ?? false;
-    const currentYear =
-      admissionYear > 0
-        ? getCurrentYearOfStudy(admissionYear, isLateralEntry)
-        : null;
-    const yearOfGrad = event.eligibilityCriteria?.yearOfGrad ?? [];
-    if (yearOfGrad.length > 0 && currentYear != null) {
-      const idx = currentYear - 1;
-      if (idx < 0 || idx >= yearOfGrad.length || !yearOfGrad[idx]) return false;
-    }
-    const eligibleDepts =
-      event.eligibilityCriteria?.Dept?.filter(Boolean) ?? [];
-    if (eligibleDepts.length > 0 && userProfile.branch) {
-      if (!eligibleDepts.includes(userProfile.branch)) return false;
-    }
-    return true;
+    return isUserEligibleForEvent(event?.eligibilityCriteria, userProfile);
   }
 
   /* ── Registration ─────────────────────────────────────── */
   async function registerDirectly() {
     const user = auth.currentUser;
     if (!user || !event) return;
-    const regId = `${user.uid}_${eventId}`;
-    const phoneNumber: string = userProfile?.phoneNumber ?? "";
 
-    if (event.maxParticipants > 0) {
-      const regColRef = collection(
-        db,
-        "managed_events",
-        eventId,
-        "registrations",
-      );
-      const countSnap = await getCountFromServer(regColRef);
-      if (countSnap.data().count >= event.maxParticipants) {
-        toast.error(`Registrations full (${event.maxParticipants} max).`);
-        return;
-      }
+    if (!event.isRegistrationOpen) {
+      toast.error("Registrations are closed for this event.");
+      return;
     }
 
-    const eventRegRef = doc(
-      db,
-      "managed_events",
+    if (event.status === "COMPLETED") {
+      toast.error("This event has concluded. Registrations are closed.");
+      return;
+    }
+
+    if (!isUserEligible()) {
+      toast.error("You are not eligible for this event.");
+      return;
+    }
+
+    const res = await registerForEvent(
       eventId,
-      "registrations",
-      regId,
-    );
-    const userRegRef = doc(
-      db,
-      "client_users",
-      user.uid,
-      "registrations",
-      eventId,
+      event.title,
+      event.startDate,
     );
 
-    await runTransaction(db, async (tx) => {
-      const snap = await tx.get(userRegRef);
-      if (snap.exists()) {
-        setAlreadyRegistered(true);
-        return;
-      }
-      tx.set(eventRegRef, {
-        userId: user.uid,
-        name: user.displayName ?? "",
-        email: user.email ?? "",
-        phone: phoneNumber,
-        registrationType: "Individual",
-        registeredAt: serverTimestamp(),
-        isCheckedIn: false,
-        checkedInAt: null,
-      });
-      tx.set(userRegRef, {
-        event_id: eventId,
-        event_name: event.title ?? "Unknown Event",
-        event_data: new Date().toISOString(),
-        isAttended: false,
-        certificationLink: "",
-        // ── Event snapshot (for profile page — avoids N+1 reads) ──
-        snapshot_title: event.title ?? "",
-        snapshot_bannerImage: event.bannerImage ?? "",
-        snapshot_posterImage: event.posterImage ?? "",
-        snapshot_startDate: event.startDate ?? null,
-        snapshot_endDate: event.endDate ?? null,
-        snapshot_status: event.status ?? "ONGOING",
-        snapshot_venue: event.venue ?? "",
-        snapshot_mode: event.mode ?? "OFFLINE",
-        snapshot_eventType: event.eventType ?? "WORKSHOP",
-      });
-    });
+    if (!res.ok) {
+      toast.error(res.message);
+      return;
+    }
 
     setAlreadyRegistered(true);
-    toast.success("You're registered! 🎉");
-
-    try {
-      const eventDate = event.startDate
-        ? new Date(event.startDate).toLocaleDateString("en-US", {
-            day: "numeric",
-            month: "long",
-            year: "numeric",
-          })
-        : "TBA";
-      await fetch("/api/send-email", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          mail: user.email ?? "",
-          name: user.displayName ?? "",
-          event_name: event.title ?? "Event",
-          date: eventDate,
-        }),
-      });
-    } catch (emailError) {
-      console.error("Failed to send confirmation email:", emailError);
+    if (!res.alreadyRegistered) {
+      toast.success("You're registered! 🎉");
+    } else {
+      toast.info("You're already registered for this event.");
     }
   }
 
@@ -874,7 +801,7 @@ export default function OngoingEventDetailPage() {
           <div>
             <Link
               href="/events/ongoing"
-              className="inline-flex items-center gap-2 px-4 py-2 text-sm  font-bold bg-[#C3ECF6] text-black border-2 border-black shadow-[4px_4px_0px_0px_rgba(0,0,0,1)] hover:translate-x-1 hover:translate-y-1 hover:shadow-none hover:border-none"
+              className="inline-flex items-center gap-2 px-4 py-2 text-sm  font-bold bg-[#C3ECF6] text-black border-2 border-black shadow-[4px_4px_0px_0px_rgba(0,0,0,1)] hover:translate-x-1 hover:translate-y-1 hover:shadow-none"
             >
               <ArrowLeft className="w-4 h-4" />
               Back to Events
