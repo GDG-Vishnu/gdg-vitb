@@ -12,6 +12,7 @@ export const useActiveNav = () => {
         "/teams",
         "/about",
         "/gallery",
+        "/certificates",
         "/contactus",
         "/recruitment",
         "/hack-a-tron-3.0",

@@ -52,9 +52,11 @@ function Navbar({ className }: NavbarProps) {
 
   const visibleNavItems: NavItem[] = useMemo(
     () =>
-      showOngoingTab
-        ? navItems
-        : navItems.filter((item) => item.href !== "/events/ongoing"),
+      navItems.filter((item) => {
+        if (item.hidden) return false;
+        if (!showOngoingTab && item.href === "/events/ongoing") return false;
+        return true;
+      }),
     [showOngoingTab],
   );
 

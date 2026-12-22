@@ -3,4 +3,5 @@ export type NavItem = {
   href?: string;
   active?: boolean;
   special?: boolean;
+  hidden?: boolean;
 };
